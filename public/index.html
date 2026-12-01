@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zip Deployer</title>
+<style>
+  :root { --bg:#0f1320; --card:#171c2e; --line:#2a3150; --txt:#e8ebf7; --mute:#8b93b3; --acc:#ffb020; --ok:#3ecf8e; --err:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; }
+  main { max-width:920px; margin:0 auto; padding:32px 20px 60px; }
+  h1 { font-size:24px; margin:0 0 4px; } h1 span { color:var(--acc); }
+  p.sub { color:var(--mute); margin:0 0 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px; margin-bottom:18px; }
+  #drop { border:2px dashed var(--line); border-radius:12px; padding:34px; text-align:center; cursor:pointer; transition:.15s; }
+  #drop.over, #drop:hover { border-color:var(--acc); background:#1d2340; }
+  #drop b { color:var(--acc); } #fname { margin-top:8px; font-weight:600; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:18px; }
+  @media (max-width:640px){ .grid{grid-template-columns:1fr;} }
+  label { display:block; font-size:12px; color:var(--mute); margin-bottom:4px; text-transform:uppercase; letter-spacing:.05em; }
+  input[type=text], input[type=password] { width:100%; padding:10px 12px; background:#0f1424; border:1px solid var(--line); border-radius:8px; color:var(--txt); font:inherit; }
+  input:focus { outline:none; border-color:var(--acc); }
+  .row { display:flex; gap:8px; } .row input { flex:1; }
+  button { background:var(--acc); color:#1a1300; border:0; border-radius:8px; padding:10px 16px; font:inherit; font-weight:700; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--txt); border:1px solid var(--line); font-weight:600; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  details { margin-top:16px; color:var(--mute); } summary { cursor:pointer; }
+  details .grid { margin-top:12px; }
+  .hint { font-size:12px; color:var(--mute); margin-top:4px; }
+  .actions { display:flex; gap:10px; margin-top:20px; flex-wrap:wrap; align-items:center; }
+  .check { display:flex; align-items:center; gap:8px; color:var(--mute); font-size:13px; }
+  #steps { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+  .step { padding:6px 12px; border-radius:999px; border:1px solid var(--line); font-size:13px; color:var(--mute); }
+  .step.running { color:var(--acc); border-color:var(--acc); } .step.running::before { content:"⏳ "; }
+  .step.done { color:var(--ok); border-color:var(--ok); } .step.done::before { content:"✓ "; }
+  .step.error { color:var(--err); border-color:var(--err); } .step.error::before { content:"✕ "; }
+  .step.skipped { opacity:.5; }
+  #log { background:#080b14; border:1px solid var(--line); border-radius:10px; padding:14px; height:340px; overflow:auto; white-space:pre-wrap; word-break:break-word; font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace; }
+  .cmd { color:var(--acc); } .err { color:#ff9c9c; }
+  #result { margin-top:14px; padding:12px 14px; border-radius:10px; display:none; }
+  #result.ok { display:block; background:#12301f; border:1px solid var(--ok); }
+  #result.bad { display:block; background:#3a1818; border:1px solid var(--err); }
+  a { color:var(--acc); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Zip <span>Deployer</span></h1>
+  <p class="sub">Upload a project zip → <code>npm install</code> → build → <code>firebase deploy --only hosting</code></p>
+
+  <form id="form" class="card">
+    <div id="drop">Drop your project <b>.zip</b> here or click to browse<div id="fname"></div></div>
+    <input type="file" id="zip" accept=".zip" hidden>
+
+    <div class="grid">
+      <div>
+        <label>Firebase project ID</label>
+        <input type="text" id="project" placeholder="your-firebase-project-id" required>
+      </div>
+      <div>
+        <label>Version (deploy message)</label>
+        <div class="row">
+          <input type="text" id="version" placeholder="v1.0.0" required>
+          <button type="button" class="ghost" id="bump" title="Increment patch version">+1</button>
+        </div>
+        <div class="hint" id="lastv"></div>
+      </div>
+      <div>
+        <label>Build script</label>
+        <input type="text" id="script" value="build:stage">
+      </div>
+      <div>
+        <label>Public directory</label>
+        <input type="text" id="publicDir" value="dist">
+      </div>
+    </div>
+
+    <details>
+      <summary>Authentication (optional)</summary>
+      <div class="grid">
+        <div>
+          <label>CI token (<code>firebase login:ci</code>)</label>
+          <input type="password" id="token" autocomplete="off">
+        </div>
+        <div>
+          <label>Or service-account JSON</label>
+          <input type="file" id="sa" accept=".json">
+        </div>
+      </div>
+      <div class="hint">Leave both empty to use the Firebase login already on this machine.</div>
+    </details>
+
+    <div class="actions">
+      <button type="submit" id="go">Deploy</button>
+      <button type="button" class="ghost" id="login">Firebase login (--reauth)</button>
+      <button type="button" class="ghost" id="clean" style="border-color:var(--err);color:var(--err)">Delete everything</button>
+      <label class="check"><input type="checkbox" id="skipInstall"> Skip npm install</label>
+    </div>
+  </form>
+
+  <div class="card" id="out" style="display:none">
+    <div id="steps"></div>
+    <div id="log"></div>
+    <div id="result"></div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const STEPS = [['extract','Extract zip'],['install','npm install'],['build','Build'],['config','Firebase config'],['deploy','Deploy']];
+let file = null;
+
+// drop zone
+const drop = $('drop');
+drop.onclick = () => $('zip').click();
+$('zip').onchange = (e) => setFile(e.target.files[0]);
+['dragenter','dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => setFile(e.dataTransfer.files[0]));
+function setFile(f) {
+  if (!f) return;
+  if (!/\.zip$/i.test(f.name)) return alert('Please choose a .zip file');
+  file = f; $('fname').textContent = `${f.name} (${(f.size/1048576).toFixed(1)} MB)`;
+}
+
+// version helpers
+function bump(v) { return v.replace(/(\d+)(\D*)$/, (_, n, rest) => (+n + 1) + rest); }
+$('bump').onclick = () => $('version').value = bump($('version').value);
+async function loadLast() {
+  const p = $('project').value.trim(); if (!p) return;
+  const { lastVersion } = await (await fetch('/api/meta?project=' + encodeURIComponent(p))).json();
+  $('lastv').textContent = lastVersion ? `Last deployed here: ${lastVersion}` : '';
+  if (lastVersion && $('version').dataset.touched !== '1') $('version').value = bump(lastVersion);
+}
+$('version').oninput = () => $('version').dataset.touched = '1';
+$('project').onchange = loadLast; loadLast();
+
+// log / steps
+function showOut() {
+  $('out').style.display = 'block'; $('log').innerHTML = ''; $('result').className = ''; $('result').innerHTML = '';
+  $('steps').innerHTML = STEPS.map(([id, name]) => `<span class="step" id="s-${id}">${name}</span>`).join('');
+}
+function appendLog(text, cls) {
+  text = text.replace(/\u001b\[[0-9;]*m/g, '');
+  const s = document.createElement('span'); if (cls) s.className = cls; s.textContent = text;
+  const el = $('log'), pinned = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
+  el.appendChild(s); if (pinned) el.scrollTop = el.scrollHeight;
+}
+function follow(jobId) {
+  return new Promise((resolve) => {
+    const es = new EventSource(`/api/jobs/${jobId}/events`);
+    es.onmessage = (m) => {
+      const ev = JSON.parse(m.data);
+      if (ev.type === 'log') appendLog(ev.text, ev.stream === 'cmd' ? 'cmd' : ev.stream === 'err' ? 'err' : '');
+      else if (ev.type === 'step') { const s = $('s-' + ev.id); if (s) s.className = 'step ' + ev.status; }
+      else if (ev.type === 'done') { es.close(); resolve(ev); }
+    };
+    es.onerror = () => { es.close(); resolve({ ok: false, lost: true }); };
+  });
+}
+function setBusy(b) { ['go','login','clean'].forEach(i => $(i).disabled = b); }
+
+// deploy
+$('form').onsubmit = async (e) => {
+  e.preventDefault();
+  if (!file) return alert('Upload a .zip first');
+  const fd = new FormData();
+  fd.append('zip', file);
+  for (const k of ['project','version','script','publicDir','token']) fd.append(k, $(k).value);
+  fd.append('skipInstall', $('skipInstall').checked);
+  if ($('sa').files[0]) fd.append('serviceAccount', $('sa').files[0]);
+
+  setBusy(true); showOut(); appendLog('Uploading…\n');
+  try {
+    const r = await fetch('/api/deploy', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    const done = await follow(j.jobId);
+    const res = $('result');
+    if (done.ok) {
+      res.className = 'ok';
+      res.innerHTML = `🎉 Deployed <b>${done.version}</b>` + (done.url ? ` — <a href="${done.url}" target="_blank" rel="noopener">${done.url}</a>` : '');
+      loadLast();
+    } else {
+      res.className = 'bad'; res.textContent = done.lost ? 'Lost connection to the server.' : 'Deployment failed. See the log above.';
+    }
+  } catch (err) {
+    $('result').className = 'bad'; $('result').textContent = err.message;
+  }
+  setBusy(false);
+};
+
+// delete everything
+$('clean').onclick = async () => {
+  if (!confirm('Delete ALL workspaces, uploaded files, node_modules and saved version history, and clear this form?')) return;
+  setBusy(true);
+  try {
+    const r = await fetch('/api/clean', { method: 'POST' });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    file = null; $('fname').textContent = ''; $('zip').value = ''; $('sa').value = '';
+    for (const k of ['project','version','token']) { $(k).value = ''; }
+    $('version').dataset.touched = ''; $('lastv').textContent = '';
+    $('script').value = 'build:stage'; $('publicDir').value = 'dist'; $('skipInstall').checked = false;
+    $('out').style.display = 'block'; $('steps').innerHTML = ''; $('result').className = '';
+    $('log').textContent = '';
+    appendLog(`Everything deleted (${j.freedMB} MB freed). Nothing from previous projects is left.\n`);
+  } catch (e) { alert(e.message); }
+  setBusy(false);
+};
+
+// login
+$('login').onclick = async () => {
+  setBusy(true); showOut(); $('steps').innerHTML = '';
+  appendLog('A browser window should open on the machine running this server…\n');
+  const j = await (await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+  await follow(j.jobId); setBusy(false);
+};
+</script>
+</body>
+</html>
